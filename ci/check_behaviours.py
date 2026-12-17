@@ -2717,6 +2717,7 @@ def check_signup_dob_country(shell, name, tokens, html, orders, wheels_js, label
             choose(tab, country)
             tap(tab, f".{name}-skip")
             tab.wait_for_timeout(500)
+            state(tab, order, f"wheels, {country} chosen")
             cols = tab.evaluate(wheels_js)
             named = tab.evaluate(labels_js)
             expect = [{"label": named.get(n, ""), "aria": named.get(n, ""), "rows": rows[n]} for n in orders[order]]
@@ -2735,6 +2736,198 @@ def check_signup_dob_country(shell, name, tokens, html, orders, wheels_js, label
                 faults.append(f"{where}, wheels, {country} chosen: dd, dm, dy hold {got!r} - 14, 8, 1992")
             tap(tab, f".{name}-back")
             tab.wait_for_timeout(400)
+    finally:
+        tab.close()
+    # The date and the location on one screen: the fields and the wheels
+    # move in front of the visitor as the country changes, the date in them
+    # kept.
+    together = 'data-hub-signup-dob-order="country" data-hub-signup-screens="iam seeking | location dob | email"'
+    tab = open_card(shell, page("UK;USA", together), f"{name}-signup-dob-country-together")
+    try:
+        to_location(tab)
+        if tab.evaluate(SIGNUP_PARTS_JS) != ["location", "dob"]:
+            faults.append(f"{where}: the location and the date did not share a screen")
+        elif state(tab, "dmy", "the date beside the location, nothing answered"):
+            for n in orders["dmy"]:
+                tab.fill(f'input[name="{n}"]', full[n])
+            for country, order in (("USA", "mdy"), ("UK", "dmy"), ("USA", "mdy")):
+                choose(tab, country)
+                if not state(tab, order, f"the date beside the location, {country} chosen"):
+                    break
+                keys(tab, order, f"the date beside the location, {country} chosen")
+    finally:
+        tab.close()
+    tab = open_card(shell, page("UK;USA", together + ' data-hub-signup-dob="wheel"'),
+                    f"{name}-signup-dob-country-together-wheels")
+    try:
+        to_location(tab)
+        tab.wait_for_timeout(300)
+        tab.evaluate(turn_js, [date[n] for n in orders["dmy"]])
+        tab.wait_for_timeout(400)
+        for country, order in (("USA", "mdy"), ("UK", "dmy")):
+            choose(tab, country)
+            tab.wait_for_timeout(300)
+            what = f"wheels beside the location, {country} chosen"
+            state(tab, order, what)
+            cols = tab.evaluate(wheels_js)
+            named = tab.evaluate(labels_js)
+            expect = [{"label": named.get(n, ""), "aria": named.get(n, ""), "rows": rows[n]} for n in orders[order]]
+            if cols != expect:
+                faults.append(f"{where}, {what}: the wheels stand {cols!r} - {expect!r}")
+            # The row each wheel is turned to, as well as the one it marks.
+            at = tab.evaluate(f"""() => Array.from(document.querySelectorAll('.{name}-wheel')).map(ul => {{
+              const rows = Array.from(ul.querySelectorAll('[role=option]'));
+              const row = rows[Math.round(ul.scrollTop / rows[0].getBoundingClientRect().height)];
+              return row && row.dataset.hubSignupValue; }})""")
+            turned = tab.evaluate(turned_js)
+            if turned != [date[n] for n in orders[order]] or at != turned:
+                faults.append(f"{where}, {what}: the wheels show {at!r} marked {turned!r} - "
+                              f"{[date[n] for n in orders[order]]!r}, each turned to its own box")
+            if tab.evaluate(values_js) != ["14", "8", "1992"]:
+                faults.append(f"{where}, {what}: dd, dm, dy hold {tab.evaluate(values_js)!r} - 14, 8, 1992")
+    finally:
+        tab.close()
+    # Fields not each set directly in the date row cannot be moved: country
+    # keeps day, month, year and its jump whatever the answer, unmarked.
+    day = re.compile(rf'<label class="{name}-field"><span>[^<]*</span><input name="dd"[^>]*></label>')
+    if len(day.findall(html)) == 1:
+        wrapped = day.sub(lambda m: f"<div>{m.group(0)}</div>", html, count=1)
+        tab = open_card(shell, with_settings(wrapped, f'data-hub-signup-places="USA;UK" '
+                                                      f'data-hub-signup-places-from="{SIGNUP_PLACES}" '
+                                                      'data-hub-signup-dob-order="country"'),
+                        f"{name}-signup-dob-country-wrapped")
+        try:
+            if state(tab, "dmy", "a field wrapped, nothing answered"):
+                to_location(tab)
+                choose(tab, "USA")
+                tap(tab, f".{name}-skip")
+                tab.wait_for_timeout(400)
+                if state(tab, "dmy", "a field wrapped, USA chosen"):
+                    tab.focus('input[name="dd"]')
+                    tab.keyboard.type("4")
+                    now = tab.evaluate(active_js)
+                    if now != "dm":
+                        faults.append(f"{where}, a field wrapped, USA chosen: 4 in dd left the focus on "
+                                      f"{now!r} - markup it cannot reorder keeps day, month, year")
+        finally:
+            tab.close()
+    else:
+        faults.append(f"{where}: the day field is not where this check expects it")
+    # dob-start opens the year wheel at its year wherever the country puts it.
+    year = str(__import__("datetime").date.today().year - 30)
+    tab = open_card(shell, page("UK;USA", 'data-hub-signup-dob-order="country" data-hub-signup-dob="wheel" '
+                                'data-hub-signup-dob-start="30" '
+                                'data-hub-signup-dob-order-countries="USA=ymd; *=dmy"'),
+                    f"{name}-signup-dob-country-start")
+    try:
+        to_location(tab)
+        for country, order in (("USA", "ymd"), ("UK", "dmy")):
+            choose(tab, country)
+            tap(tab, f".{name}-skip")
+            tab.wait_for_timeout(500)
+            what = f"dob-start=30, {country} chosen"
+            state(tab, order, what)
+            want = [year if n == "dy" else "" for n in orders[order]]
+            turned = tab.evaluate(turned_js)
+            if turned != want or tab.evaluate(values_js) != ["", "", year]:
+                faults.append(f"{where}, {what}: the wheels show {turned!r} and the boxes hold "
+                              f"{tab.evaluate(values_js)!r} - {want!r}, the year {year} wherever it stands")
+            tap(tab, f".{name}-back")
+            tab.wait_for_timeout(400)
+    finally:
+        tab.close()
+    # Boxes from 60rem and wheels on a phone: each width shows the country's
+    # order, and a date given at one is turned to at the other.
+    tab = open_card(shell, page("UK;USA", 'data-hub-signup-dob-order="country" data-hub-signup-dob="wheel" '
+                                'data-hub-signup-dob-wide="boxes"'),
+                    f"{name}-signup-dob-country-wide", width=WIDTH)
+    try:
+        to_location(tab)
+        for i, (country, order) in enumerate((("USA", "mdy"), ("UK", "dmy"))):
+            if i:
+                tab.set_viewport_size({"width": WIDTH, "height": HEIGHT})
+                tab.wait_for_timeout(500)
+                tap(tab, f".{name}-back")
+                tab.wait_for_timeout(400)
+            choose(tab, country)
+            tap(tab, f".{name}-skip")
+            tab.wait_for_timeout(500)
+            what = f"boxes wide, {country} chosen"
+            state(tab, order, what)
+            if not i:
+                if not all(tab.locator(f'input[name="{n}"]').is_visible() for n in orders[order]):
+                    faults.append(f"{where}, {what}: the boxes do not show from 60rem - boxes wide, "
+                                  f"wheels on a phone")
+                    break
+                for n in orders[order]:
+                    tab.fill(f'input[name="{n}"]', date[n])
+            tab.set_viewport_size({"width": PHONE, "height": HEIGHT})
+            tab.wait_for_timeout(700)
+            what = f"the wheels once narrowed, {country} chosen"
+            cols = tab.evaluate(wheels_js)
+            named = tab.evaluate(labels_js)
+            expect = [{"label": named.get(n, ""), "aria": named.get(n, ""), "rows": rows[n]} for n in orders[order]]
+            if cols != expect:
+                faults.append(f"{where}, {what}: the wheels stand {cols!r} - {expect!r}")
+            turned = tab.evaluate(turned_js)
+            if turned != [date[n] for n in orders[order]] or tab.evaluate(values_js) != ["14", "8", "1992"]:
+                faults.append(f"{where}, {what}: the wheels show {turned!r} and the boxes hold "
+                              f"{tab.evaluate(values_js)!r} - {[date[n] for n in orders[order]]!r}, "
+                              f"each turned to its own box")
+    finally:
+        tab.close()
+    # The places arriving while the date is being given: the order becomes
+    # that of the first country the platform holds, the one the step offers
+    # first, and the box or wheel being used keeps the focus.
+    hold_js = ("(() => { const f = window.fetch.bind(window); let go; "
+               "const gate = new Promise((r) => { go = r; }); window.__placesGo = go; "
+               "window.fetch = (u, o) => (/\\/index\\.json$/.test(String(u)) ? gate.then(() => f(u, o)) : f(u, o)); })()")
+
+    def held(tab):
+        signup_stub(SIGNUP_MEMBERS)(tab)
+        tab.add_init_script(hold_js)
+    first = 'data-hub-signup-dob-order="country" data-hub-signup-screens="iam seeking | dob | location | email"'
+    tab = open_card(shell, page("United Kingdom; USA", first), f"{name}-signup-dob-country-late", stub=held)
+    try:
+        walk_to(tab, name, "dob")
+        what = "places arriving while dd is typed, United Kingdom then USA listed"
+        if state(tab, "dmy", f"{what}, before they arrive"):
+            tab.focus('input[name="dd"]')
+            tab.keyboard.type("1")
+            tab.evaluate("() => window.__placesGo()")
+            tab.wait_for_timeout(600)
+            state(tab, "mdy", f"{what}, once they arrive")
+            kept = tab.evaluate("() => [document.activeElement && document.activeElement.name, "
+                                "document.activeElement && document.activeElement.selectionStart]")
+            if kept != ["dd", 1]:
+                faults.append(f"{where}, {what}: the focus and caret went to {kept!r} - ['dd', 1], "
+                              f"the box being typed in keeps both")
+            tab.keyboard.type("4")
+            now = tab.evaluate(active_js)
+            if tab.evaluate(values_js)[0] != "14" or now != "dy":
+                faults.append(f"{where}, {what}: 4 then typed left dd {tab.evaluate(values_js)[0]!r} and the "
+                              f"focus on {now!r} - 14, and on to dy, next in month, day, year")
+    finally:
+        tab.close()
+    tab = open_card(shell, page("Atlantis; USA; UK", first + ' data-hub-signup-dob="wheel"'),
+                    f"{name}-signup-dob-country-late-wheels", stub=held)
+    try:
+        walk_to(tab, name, "dob")
+        tab.wait_for_timeout(300)
+        what = "places arriving while a wheel is turned, Atlantis, USA and UK listed"
+        if state(tab, "dmy", f"{what}, before they arrive"):
+            tab.evaluate(f"() => {{ document.querySelector('.{name}-wheel').focus(); "
+                         "window.__held = document.activeElement; }")
+            tab.evaluate("() => window.__placesGo()")
+            tab.wait_for_timeout(600)
+            state(tab, "mdy", f"{what}, once they arrive")
+            if not tab.evaluate("() => !!window.__held && document.activeElement === window.__held"):
+                faults.append(f"{where}, {what}: the wheel being turned lost the focus - it keeps it")
+            cols = tab.evaluate(wheels_js)
+            named = tab.evaluate(labels_js)
+            expect = [{"label": named.get(n, ""), "aria": named.get(n, ""), "rows": rows[n]} for n in orders["mdy"]]
+            if cols != expect:
+                faults.append(f"{where}, {what}: the wheels stand {cols!r} - {expect!r}")
     finally:
         tab.close()
     return faults

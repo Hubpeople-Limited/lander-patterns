@@ -21,7 +21,8 @@ set, so this compares the two:
   values    every value a choice (or a count's word, such as fill) takes
             other than its default is a word the bundle names (a value
             nothing names does nothing), as is every order a dob-orders
-            list may give a country; a screens
+            list may give a country, and a dob-orders list's default is
+            hub.js's SIGNUP_DOB_ORDERS; a screens
             setting's steps are SIGNUP_STEPS, a moments setting's moments
             SIGNUP_MOMENTS
   shape     every row has a kind the toolkit knows, and the fields that kind
@@ -58,6 +59,12 @@ SPOKEN = re.compile(r'\bspeak\("([a-z][\w-]*)"')
 WORDS = re.compile(r"const SIGNUP_WORDS = \{(.*?)\n\};", re.S)
 PAIR = re.compile(r'"([\w-]+)":\s*"((?:[^"\\]|\\.)*)"')
 TOKEN = re.compile(r"\{(\w+)\}")
+
+
+def constant_text(js, name):
+    """A one-line string constant in the bundle, or None."""
+    m = re.search(rf'const {name} = "((?:[^"\\\n]|\\.)*)";', js)
+    return json.loads(f'"{m.group(1)}"') if m else None
 
 
 def constant_list(js, name):
@@ -125,6 +132,9 @@ def faults(table, js):
             for v in row.get("orders") or []:
                 if v not in words_named:
                     out.append(f"settings: {n!r} takes the order {v!r}, which hub.js never names")
+            if row.get("default") != constant_text(js, "SIGNUP_DOB_ORDERS"):
+                out.append(f"settings: {n!r} defaults to {row.get('default')!r} in the list and hub.js's "
+                           f"SIGNUP_DOB_ORDERS is {constant_text(js, 'SIGNUP_DOB_ORDERS')!r}")
         if kind == "screens" and row.get("steps") != constant_list(js, "SIGNUP_STEPS"):
             out.append(f"settings: {n!r} lists the steps {row.get('steps')} and hub.js's SIGNUP_STEPS are "
                        f"{constant_list(js, 'SIGNUP_STEPS')}")
