@@ -223,6 +223,10 @@ CONTROL_SUBSTITUTIONS = {
     "signup-dob-order": ('+box.value > (n === "dm" ? 1 : 3)', "+box.value > (k ? 1 : 3)"),
     "signup-dob-country": ("const order = dobOrderOf(where.country || dobFirstPlace);",
                            "const order = dobOrderOf(dobFirstPlace);"),
+    "signup-dob-country-first": ("dobFirstPlace = named[0];", "void named;"),
+    "signup-dob-country-focus": ("const held = nodes.find((el) => el.contains(document.activeElement));",
+                                 "const held = null;"),
+    "signup-dob-country-wait": ("      if (dobBusy()) {", "      if (false) {"),
     "signup-seeking-wait": ("const seekingSettled = () =>", "const seekingSettled = () => true ||"),
     "signup-moments": ("if (!talk || (moments.length && !moments.includes(moment))) return;",
                        "if (!talk) return;"),
@@ -2930,6 +2934,191 @@ def check_signup_dob_country(shell, name, tokens, html, orders, wheels_js, label
                 faults.append(f"{where}, {what}: the wheels stand {cols!r} - {expect!r}")
     finally:
         tab.close()
+    return faults + check_signup_dob_country_hands(shell, name, html, orders)
+
+
+def check_signup_dob_country_hands(shell, name, html, orders):
+    """dob-order=country under a visitor's hands: no places asked at all, a
+    finger on a wheel, a key just pressed, and a year turned back to blank.
+    The order waits for a hand to finish and never changes what a wheel or a
+    box holds."""
+    where = f"{name} signup dob-order=country"
+    faults = []
+    pick = '[data-hub-signup-part="location"] select'
+    state_js = (f"() => [Array.from(document.querySelectorAll('.{name}-dob input')).map(i => i.name), "
+                f"Array.from(document.querySelectorAll('.{name}-wheel')).map(ul => ul.getAttribute('aria-label')), "
+                f"Object.fromEntries(Array.from(document.querySelectorAll('.{name}-dob .{name}-field'))"
+                ".map(f => [f.querySelector('input').name, f.querySelector(':scope > span').textContent.trim()]))]")
+    values_js = "() => ['dd', 'dm', 'dy'].map(n => document.forms[0].elements[n].value)"
+    # Each wheel's field, in the order they stand, and the row it is turned to.
+    turned_js = (f"""() => Array.from(document.querySelectorAll('.{name}-wheel')).map(ul => {{
+      const rows = Array.from(ul.querySelectorAll('[role=option]'));
+      const row = rows[Math.round(ul.scrollTop / rows[0].getBoundingClientRect().height)];
+      return [row && row.dataset.hubSignupValue,
+              (ul.querySelector('[aria-selected=true]') || {{dataset: {{}}}}).dataset.hubSignupValue]; }})""")
+    # Turn the wheel for field `n` to the row holding `v`, as a scroll does.
+    turn_js = (f"""([k, v]) => {{ const ul = document.querySelectorAll('.{name}-wheel')[k];
+      const rows = Array.from(ul.querySelectorAll('[role=option]'));
+      ul.scrollTop = rows.findIndex(li => li.dataset.hubSignupValue === v) * rows[0].getBoundingClientRect().height; }}""")
+
+    def page(places, attrs):
+        return with_settings(html, f'data-hub-signup-places="{places}" '
+                                   f'data-hub-signup-places-from="{SIGNUP_PLACES}" {attrs}'.strip())
+
+    def state(tab, order, what, wheels=False):
+        fields, labels, named = tab.evaluate(state_js)
+        want = orders[order]
+        ok = fields == want and (not wheels or labels == [named.get(n) for n in want])
+        if not ok:
+            faults.append(f"{where}, {what}: the fields stand {fields!r}"
+                          + (f", the wheels {labels!r}" if wheels else "") + f" - {want!r}, {order}")
+        return ok
+
+    def index(tab, order, n):
+        return orders[order].index(n)
+
+    def to_location(tab):
+        walk_to(tab, name, "location")
+        tab.wait_for_selector(f'{pick} option[value="USA"]', state="attached", timeout=5000)
+        tab.wait_for_timeout(300)
+
+    # No places asked: no location step, the order of "*", and nothing thrown.
+    bare = re.sub(r'\sdata-hub-signup-places(?:-from)?="[^"]*"', "", html)
+    if "data-hub-signup-places" in bare:
+        faults.append(f"{where}: the sample's places could not be taken off for the check without them")
+    for k, (setting, order) in enumerate((("", "dmy"), ('data-hub-signup-dob-order-countries="USA=mdy; *=ymd"', "ymd"))):
+        errors = []
+
+        def listen(tab):
+            signup_stub(SIGNUP_MEMBERS)(tab)
+            tab.on("pageerror", lambda e: errors.append(str(e)))
+        what = f"no places asked, {setting or 'no list'}"
+        tab = open_card(shell, with_settings(bare, f'data-hub-signup-dob-order="country" {setting}'.strip()),
+                        f"{name}-signup-dob-country-bare-{k}", stub=listen)
+        try:
+            if not tab.evaluate("() => !!document.querySelector('.hub-signup-live')"):
+                faults.append(f"{where}, {what}: the card stayed the authored form - it comes alive")
+            seen = walk_to(tab, name, "dob")
+            if any("location" in s for s in seen):
+                faults.append(f"{where}, {what}: a location step was asked - none is, without places")
+            state(tab, order, what)
+            answer_part(tab, name, "dob")
+            if tab.evaluate(values_js) != ["14", "8", "1992"]:
+                faults.append(f"{where}, {what}: dd, dm, dy hold {tab.evaluate(values_js)!r} - 14, 8, 1992")
+        finally:
+            tab.close()
+        if errors:
+            faults.append(f"{where}, {what}: the page threw {errors!r}")
+
+    # A finger on the day wheel when the places arrive: the swipe goes on
+    # where the finger takes it, and the order follows once it is let go.
+    hold_js = ("(() => { const f = window.fetch.bind(window); let go; "
+               "const gate = new Promise((r) => { go = r; }); window.__placesGo = go; "
+               "window.fetch = (u, o) => (/\\/index\\.json$/.test(String(u)) ? gate.then(() => f(u, o)) : f(u, o)); })()")
+
+    def held(tab):
+        signup_stub(SIGNUP_MEMBERS)(tab)
+        tab.add_init_script(hold_js)
+    finger_js = (f"""(type) => {{ const ul = document.querySelectorAll('.{name}-wheel')[0];
+      if (type === 'down') {{
+        ul.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true, pointerType: 'touch' }}));
+        ul.dispatchEvent(new Event('touchstart', {{ bubbles: true }}));
+        ul.dispatchEvent(new PointerEvent('pointercancel', {{ bubbles: true, pointerType: 'touch' }}));
+      }} else ul.dispatchEvent(new Event('touchend', {{ bubbles: true }})); }}""")
+    first = ('data-hub-signup-dob-order="country" data-hub-signup-screens="iam seeking | dob | location | email" '
+             'data-hub-signup-dob="wheel"')
+    tab = open_card(shell, page("United Kingdom; USA", first), f"{name}-signup-dob-country-swipe", stub=held)
+    try:
+        walk_to(tab, name, "dob")
+        tab.wait_for_timeout(300)
+        what = "places arriving mid-swipe on the day wheel"
+        if state(tab, "dmy", f"{what}, before they arrive", wheels=True):
+            tab.evaluate(finger_js, "down")
+            tab.evaluate(turn_js, [0, "14"])
+            tab.wait_for_timeout(200)
+            tab.evaluate("() => window.__placesGo()")
+            tab.wait_for_timeout(600)
+            if state(tab, "dmy", f"{what}, the finger still down", wheels=True):
+                tab.evaluate(turn_js, [0, "15"])
+                tab.wait_for_timeout(300)
+                at = tab.evaluate(turned_js)[0]
+                if at != ["15", "15"]:
+                    faults.append(f"{where}, {what}: the day wheel stands at {at!r} with the finger down - "
+                                  f"['15', '15'], where the swipe took it")
+            tab.evaluate(finger_js, "up")
+            tab.wait_for_timeout(600)
+            if state(tab, "mdy", f"{what}, once the finger lifts", wheels=True):
+                at = tab.evaluate(turned_js)[index(tab, "mdy", "dd")]
+                if at != ["15", "15"] or tab.evaluate(values_js) != ["15", "", ""]:
+                    faults.append(f"{where}, {what}: once moved the day wheel stands at {at!r} and the boxes "
+                                  f"hold {tab.evaluate(values_js)!r} - ['15', '15'], and 15 in dd alone")
+    finally:
+        tab.close()
+
+    # A wheel turned by a key, and the country changed before the wheel is
+    # read: the turn stands.
+    together = ('data-hub-signup-dob-order="country" data-hub-signup-screens="iam seeking | location dob | email" '
+                'data-hub-signup-dob="wheel"')
+    tab = open_card(shell, page("UK;USA", together), f"{name}-signup-dob-country-key")
+    try:
+        to_location(tab)
+        what = "a key turning the day wheel just before USA is chosen"
+        if state(tab, "dmy", f"{what}, before", wheels=True):
+            tab.evaluate(f"""(pick) => {{ const ul = document.querySelectorAll('.{name}-wheel')[0];
+              ul.focus();
+              ul.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'ArrowDown', bubbles: true, cancelable: true }}));
+              const s = document.querySelector(pick);
+              s.value = 'USA';
+              s.dispatchEvent(new Event('change', {{ bubbles: true }})); }}""", pick)
+            tab.wait_for_timeout(600)
+            if state(tab, "mdy", f"{what}, after", wheels=True):
+                at = tab.evaluate(turned_js)[index(tab, "mdy", "dd")]
+                if at != ["1", "1"] or tab.evaluate(values_js) != ["1", "", ""]:
+                    faults.append(f"{where}, {what}: the day wheel stands at {at!r} and the boxes hold "
+                                  f"{tab.evaluate(values_js)!r} - ['1', '1'], and 1 in dd, the row the key "
+                                  f"turned it to")
+    finally:
+        tab.close()
+
+    # dob-start opens the year once: turned back to blank, the year stays
+    # blank whatever the country does next, on show or out of sight.
+    year = str(__import__("datetime").date.today().year - 30)
+    for shown in (True, False):
+        screens = "iam seeking | location dob | email" if shown else "iam seeking | location | dob | email"
+        tab = open_card(shell, page("UK;USA", 'data-hub-signup-dob-order="country" data-hub-signup-dob="wheel" '
+                                    f'data-hub-signup-dob-start="30" data-hub-signup-screens="{screens}"'),
+                        f"{name}-signup-dob-country-blank-{'shown' if shown else 'hidden'}")
+        where_dob = "beside the location" if shown else "on its own screen"
+        try:
+            to_location(tab)
+            if not shown:
+                tap(tab, f".{name}-skip")
+                tab.wait_for_timeout(500)
+            what = f"a year turned to blank, the date {where_dob}"
+            if tab.evaluate(values_js) != ["", "", year]:
+                faults.append(f"{where}, {what}: dob-start=30 opened the boxes on {tab.evaluate(values_js)!r} - "
+                              f"the year {year}")
+                continue
+            tab.evaluate(turn_js, [index(tab, "dmy", "dy"), ""])
+            tab.wait_for_timeout(400)
+            for country, order in (("USA", "mdy"), ("UK", "dmy")):
+                if not shown:
+                    tap(tab, f".{name}-back")
+                    tab.wait_for_timeout(400)
+                tab.select_option(pick, country)
+                tab.wait_for_timeout(300)
+                if not shown:
+                    tap(tab, f".{name}-skip")
+                    tab.wait_for_timeout(500)
+                if not state(tab, order, f"{what}, {country} chosen", wheels=True):
+                    break
+                at = tab.evaluate(turned_js)[index(tab, order, "dy")]
+                if at != ["", ""] or tab.evaluate(values_js) != ["", "", ""]:
+                    faults.append(f"{where}, {what}, {country} chosen: the year wheel stands at {at!r} and the "
+                                  f"boxes hold {tab.evaluate(values_js)!r} - blank, as the visitor left it")
+                    break
+        finally:
+            tab.close()
     return faults
 
 
