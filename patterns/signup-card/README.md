@@ -41,10 +41,10 @@ with a hidden `mt` or `lf` input: nobody is asked it, the value is sent, and wit
 
 **Options on the card** are `data-hub-signup-*` attributes, each listed with its
 values and default in this folder's `settings.json`, every word too (its English
-default and the `{tokens}` it may carry): date of birth as `boxes` or a `wheel`
-(a `-wide` twin from `60rem`), where the year wheel opens, what a complete date
-shows (`reward`), whether "looking for" starts ticked, and `screens`, the order
-and grouping (`iam seeking | dob | email`; a step left out, the join flow asks).
+default and the `{tokens}` it may carry): date of birth as `boxes` or a `wheel` (a
+`-wide` twin from `60rem`) in the order `dob-order` names (`dmy`, `mdy`, `ymd`),
+where the year wheel opens, what a complete date shows (`reward`), whether "looking
+for" starts ticked, and `screens`, the order and grouping (`iam seeking | dob | email`).
 Interest labels and place names stay as the join flow spells them.
 
 **Where the visitor lives.** `data-hub-signup-places` says where the page's visitors are,
