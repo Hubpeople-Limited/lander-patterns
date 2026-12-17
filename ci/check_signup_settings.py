@@ -20,7 +20,8 @@ set, so this compares the two:
   twins     the settings marked wide are exactly the ones read with optAt()
   values    every value a choice (or a count's word, such as fill) takes
             other than its default is a word the bundle names (a value
-            nothing names does nothing); a screens
+            nothing names does nothing), as is every order a dob-orders
+            list may give a country; a screens
             setting's steps are SIGNUP_STEPS, a moments setting's moments
             SIGNUP_MOMENTS
   shape     every row has a kind the toolkit knows, and the fields that kind
@@ -48,7 +49,8 @@ BUNDLE = ROOT / "lib" / "hub.js"
 KINDS = {"choice": ("values", "default"), "age": ("values", "min", "max", "default"),
          "count": ("values", "min", "max", "default"),
          "labels": (), "places": (), "guid": (), "url": (), "lines": ("tokens",),
-         "label-lines": ("tokens",), "screens": ("steps",), "moments": ("values", "moments", "default")}
+         "label-lines": ("tokens",), "screens": ("steps",), "moments": ("values", "moments", "default"),
+         "dob-orders": ("orders", "default")}
 READ = re.compile(r'\bopt(?:At)?\("([a-z][\w-]*)"\)')
 TWIN = re.compile(r'\boptAt\("([a-z][\w-]*)"\)')
 CHIPS = re.compile(r'\bchipStep\("([a-z][\w-]*)"\)')
@@ -119,6 +121,10 @@ def faults(table, js):
             for v in row.get("values") or []:
                 if v != row.get("default") and v not in words_named:
                     out.append(f"settings: {n!r} takes {v!r}, which hub.js never names, so it would do nothing")
+        if kind == "dob-orders":
+            for v in row.get("orders") or []:
+                if v not in words_named:
+                    out.append(f"settings: {n!r} takes the order {v!r}, which hub.js never names")
         if kind == "screens" and row.get("steps") != constant_list(js, "SIGNUP_STEPS"):
             out.append(f"settings: {n!r} lists the steps {row.get('steps')} and hub.js's SIGNUP_STEPS are "
                        f"{constant_list(js, 'SIGNUP_STEPS')}")

@@ -1,9 +1,8 @@
 # signup-steps
 
-**Deprecated: use `signup-card`.** The same card, set inside an opener in place
-of its join button, so the page keeps a normal opener around it. Pages already
-using this block keep working. It refuses `signup-card`: one sign-up card to a
-page.
+**Deprecated: use `signup-card`.** The same card, set inside an opener in place of its
+join button, so the page keeps a normal opener around it. Pages already using this block
+keep working. It refuses `signup-card`: one sign-up card to a page.
 
 **What it is and when to use it.** An opener that starts the sign-up on the
 page: a headline beside a card that asks who the visitor is, who they are
@@ -48,17 +47,18 @@ with a hidden `mt` or `lf` input: nobody is asked it, the value is sent, and wit
 `seeking` set a fixed "I am" ticks "looking for" before the visitor arrives.
 `culture` is the join flow's language — `en`, `es`, `pt`, `fr` or `de`.
 
-**Options on the section**, all `data-hub-signup-*`: `seeking` — `none`, the
-default, leaves "looking for" empty; `opposite` ticks it from "I am" (a woman,
-men), and `same` does so for a brand whose members meet their own sex; the
-visitor's own tick always wins. `dob` — `boxes`, the default, or `wheel`;
-`dob-order` — `dmy` (default), `mdy` or `ymd`; `reward` for a complete date — `sign` (age
-and star sign, the default), `age` or `none`; `settle="off"` stops a phone
-scrolling the card up at each step; `guid` where the join link carries no site
-GUID, without which there is no member strip. Every visible word has an English
-default and an option — `next`, `back`, `skip`, `step`, `seeking-help`,
+**Options on the section**, all `data-hub-signup-*`: `seeking` — `none`, the default,
+leaves "looking for" empty; `opposite` ticks it from "I am" (a woman, men), and `same`
+does so for a brand whose members meet their own sex; the visitor's own tick always
+wins. `dob` — `boxes`, the default, or `wheel`; `dob-order` — `dmy` (default), `mdy`,
+`ymd` or `country`, the visitor's, by `dob-order-countries` (default `USA=mdy; *=dmy`);
+`reward` for a complete date — `sign` (age and star sign, the default), `age` or `none`;
+`settle="off"` stops a phone scrolling the card up at each step; `guid` where the join
+link carries no site GUID, without which there is no member strip. Every visible word
+has an English default and an option — `next`, `back`, `skip`, `step`, `seeking-help`,
 `intent-help`, `enjoy-help`, `tally`, `tally-none`, `tally-full`, `more`, the five
-`error-*`, `members`, `who`, `signs`, `done`, `going` — so a brand in another language sets them all.
+`error-*`, `members`, `who`, `signs`, `done`, `going` — so a brand in another language
+sets them all.
 
 **The members are the brand's own, fetched live** as the visitor answers, never
 stored: faces in the card on a phone, a row under the headline when wide.

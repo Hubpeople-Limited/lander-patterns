@@ -1,10 +1,9 @@
 # signup-card
 
-**What it is and when to use it.** A sign-up card that sits in an opener in
-place of its join button. It asks who the visitor is, who they are looking for,
-their date of birth and their email, then hands everything to the brand's own
-join flow, which skips every step those answers settle. The opener keeps its
-own headline, sentence and picture.
+**What it is and when to use it.** A sign-up card that sits in an opener in place of its
+join button. It asks who the visitor is, who they are looking for, their date of birth
+and their email, then hands everything to the brand's own join flow, which skips every
+step those answers settle. The opener keeps its own headline, sentence and picture.
 
 It goes in `hero-overlay`, `hero-split`, `hero-stated`, `hero-squeeze`,
 `hero-portrait` or `hero-bento`, inside the element that held the join button:
@@ -39,13 +38,14 @@ with a hidden `mt` or `lf` input: nobody is asked it, the value is sent, and wit
 `seeking` set a fixed "I am" ticks "looking for" before the visitor arrives.
 `culture` is the join flow's language — `en`, `es`, `pt`, `fr` or `de`.
 
-**Options on the card** are `data-hub-signup-*` attributes, each listed with its
-values and default in this folder's `settings.json`, every word too (its English
-default and the `{tokens}` it may carry): date of birth as `boxes` or a `wheel` (a
-`-wide` twin from `60rem`) in the order `dob-order` names (`dmy`, `mdy`, `ymd`),
-where the year wheel opens, what a complete date shows (`reward`), whether "looking
-for" starts ticked, and `screens`, the order and grouping (`iam seeking | dob | email`).
-Interest labels and place names stay as the join flow spells them.
+**Options on the card** are `data-hub-signup-*` attributes, each listed with its values
+and default in this folder's `settings.json`, every word too (its English default and
+the `{tokens}` it may carry): date of birth as `boxes` or a `wheel` (a `-wide` twin from
+`60rem`) in the order `dob-order` names (`dmy`, `mdy`, `ymd`; `country`, the visitor's,
+by `dob-order-countries`, default `USA=mdy; *=dmy`), where the year wheel opens, what a
+complete date shows (`reward`), whether "looking for" starts ticked, and `screens`, the
+order and grouping (`iam seeking | dob | email`). Interest labels and place names stay
+as the join flow spells them.
 
 **Where the visitor lives.** `data-hub-signup-places` says where the page's visitors are,
 in the platform's own location names: `world`, a country (`UK`), a region (`UK/England:

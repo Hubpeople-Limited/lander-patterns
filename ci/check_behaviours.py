@@ -221,6 +221,8 @@ CONTROL_SUBSTITUTIONS = {
     "signup-screens": ('const plan = () => (ownScreens(optAt("screens")) ||', "const plan = () => (null ||"),
     "signup-dob-left": ("if (age() != null) {", "if (true) {"),
     "signup-dob-order": ('+box.value > (n === "dm" ? 1 : 3)', "+box.value > (k ? 1 : 3)"),
+    "signup-dob-country": ("const order = dobOrderOf(where.country || dobFirstPlace);",
+                           "const order = dobOrderOf(dobFirstPlace);"),
     "signup-seeking-wait": ("const seekingSettled = () =>", "const seekingSettled = () => true ||"),
     "signup-moments": ("if (!talk || (moments.length && !moments.includes(moment))) return;",
                        "if (!talk) return;"),
@@ -2523,6 +2525,218 @@ def check_signup_dob_order(shell, name, tokens):
                               f"dd, dm, dy - each wheel writes its own box")
         finally:
             tab.close()
+    return faults + check_signup_dob_country(shell, name, tokens, html, orders, wheels_js, labels_js, rows)
+
+
+def check_signup_dob_country(shell, name, tokens, html, orders, wheels_js, labels_js, rows):
+    """dob-order=country: the order of the country the visitor gives, by
+    dob-order-countries (USA=mdy; *=dmy unless set), and of the page's first
+    place until one is given; changed as soon as the answer is, the fields,
+    the jump, Backspace, the step's mark and the wheels all at once, and what
+    each box holds kept in it. Any other dob-order ignores both."""
+    where = f"{name} signup dob-order=country"
+    faults = []
+    pick = '[data-hub-signup-part="location"] select'
+    state_js = (f"() => [Array.from(document.querySelectorAll('.{name}-dob input')).map(i => i.name), "
+                "(document.querySelector('[data-hub-signup-order]') || {getAttribute: () => null})"
+                ".getAttribute('data-hub-signup-order')]")
+    values_js = "() => ['dd', 'dm', 'dy'].map(n => document.forms[0].elements[n].value)"
+    active_js = "() => document.activeElement && document.activeElement.name"
+    marks = {"dmy": None, "mdy": "mdy", "ymd": "ymd"}
+
+    def page(places, attrs):
+        return with_settings(html, f'data-hub-signup-places="{places}" '
+                                   f'data-hub-signup-places-from="{SIGNUP_PLACES}" {attrs}'.strip())
+
+    def state(tab, order, what):
+        got = tab.evaluate(state_js)
+        want = [orders[order], marks[order]]
+        if got != want:
+            faults.append(f"{where}, {what}: the fields stand {got[0]!r} marked {got[1]!r} - "
+                          f"{want[0]!r} marked {want[1]!r}")
+        return got == want
+
+    def to_location(tab):
+        walk_to(tab, name, "location")
+        tab.wait_for_selector(f'{pick} option[value="USA"]', state="attached", timeout=5000)
+
+    def choose(tab, country):
+        tab.select_option(pick, country)
+        tab.wait_for_timeout(300)
+
+    # Before any answer, the first place listed; then each answer, at once.
+    # (places, setting, the order before an answer, then [answer, order]...)
+    cases = (
+        ("USA;UK", "", "mdy", (("UK", "dmy"), ("USA", "mdy"))),
+        ("UK;USA", "", "dmy", (("USA", "mdy"), ("UK", "dmy"), ("", "dmy"))),
+        ("USA", "", "mdy", ()),
+        ("world", "", "dmy", ()),
+        ("UK;USA", 'data-hub-signup-dob-order-countries="UK=ymd; *=mdy"', "ymd",
+         (("USA", "mdy"), ("UK", "ymd"))),
+        ("USA;UK", 'data-hub-signup-dob-order-countries="usa = ymd ; *=dmy"', "ymd", (("UK", "dmy"),)),
+        ("UK;USA", 'data-hub-signup-dob-order-countries="UK=ymd; bogus; =mdy; USA=xyz; *=mdy; UK=dmy"', "ymd",
+         (("USA", "mdy"),)),
+        ("UK;USA", 'data-hub-signup-dob-order-countries="nonsense; USA=abc"', "dmy", (("USA", "mdy"),)),
+        ("UK;USA", 'data-hub-signup-dob-order-countries="USA=ymd"', "dmy", (("USA", "ymd"),)),
+    )
+    for k, (places, setting, first, answers) in enumerate(cases):
+        what = f"places={places!r} {setting or 'no list'}"
+        tab = open_card(shell, page(places, f'data-hub-signup-dob-order="country" {setting}'),
+                        f"{name}-signup-dob-country-{k}")
+        try:
+            if state(tab, first, f"{what}, nothing answered") and answers:
+                to_location(tab)
+                for country, order in answers:
+                    choose(tab, country)
+                    if not state(tab, order, f"{what}, {country or 'no country'} chosen"):
+                        break
+        finally:
+            tab.close()
+    # The list and the country mean nothing to any other order.
+    for order in ("", "dmy", "mdy", "ymd", "Country"):
+        attrs = 'data-hub-signup-dob-order-countries="USA=ymd; *=ymd"' + (
+            f' data-hub-signup-dob-order="{order}"' if order else "")
+        tab = open_card(shell, page("USA;UK", attrs), f"{name}-signup-dob-country-other-{order or 'none'}")
+        fixed = order if order in ("dmy", "mdy", "ymd") else "dmy"
+        try:
+            if state(tab, fixed, f"dob-order={order or 'absent'} with a list"):
+                to_location(tab)
+                choose(tab, "UK")
+                state(tab, fixed, f"dob-order={order or 'absent'} with a list, UK chosen")
+        finally:
+            tab.close()
+    # Back and forth by hand: Tab, the jump and Backspace follow each answer,
+    # what was typed stays in its own box, and the same date is sent.
+    full = {"dd": "14", "dm": "08", "dy": "1992"}
+
+    def keys(tab, order, what):
+        want = orders[order]
+        held = tab.evaluate(values_js)
+        if held != [full["dd"], full["dm"], full["dy"]]:
+            faults.append(f"{where}, {what}: the boxes hold {held!r} by dd, dm, dy - 14, 08, 1992")
+        tab.focus(f'input[name="{want[0]}"]')
+        tabbed = [tab.evaluate(active_js)]
+        for _ in range(2):
+            tab.keyboard.press("Tab")
+            tabbed.append(tab.evaluate(active_js))
+        if tabbed != want:
+            faults.append(f"{where}, {what}: Tab went {tabbed!r} - {want!r}")
+        for i, n in enumerate(want[:2]):
+            tab.focus(f'input[name="{n}"]')
+            tab.keyboard.press("Control+A")
+            tab.keyboard.type(full[n])
+            now = tab.evaluate(active_js)
+            if now != want[i + 1]:
+                faults.append(f"{where}, {what}: a full {n} left the focus on {now!r} - {want[i + 1]!r}")
+        for i, n in enumerate(want[1:], 1):
+            tab.evaluate("(n) => { document.forms[0].elements[n].value = ''; }", n)
+            tab.focus(f'input[name="{n}"]')
+            tab.keyboard.press("Backspace")
+            now = tab.evaluate(active_js)
+            if now != want[i - 1]:
+                faults.append(f"{where}, {what}: Backspace in an empty {n} went to {now!r} - {want[i - 1]!r}")
+        # Backspace takes a digit from the box it lands in: the date is put back.
+        tab.evaluate("(v) => Object.entries(v).forEach(([n, x]) => { const b = document.forms[0].elements[n]; "
+                     "b.value = x; b.dispatchEvent(new Event('input', { bubbles: true })); })", full)
+
+    sent = {}
+    for flips in (("USA", "UK", "USA"), ()):
+        tab = open_card(shell, page("UK;USA", 'data-hub-signup-dob-order="country"'),
+                        f"{name}-signup-dob-country-keys-{len(flips)}")
+        try:
+            to_location(tab)
+            for i, country in enumerate(flips):
+                choose(tab, country)
+                tap(tab, f".{name}-skip")
+                tab.wait_for_timeout(400)
+                order = "mdy" if country == "USA" else "dmy"
+                if tab.evaluate(SIGNUP_PARTS_JS) != ["dob"]:
+                    faults.append(f"{where}: skipping the location did not reach the date of birth")
+                    break
+                state(tab, order, f"{country} chosen, then on to the date")
+                if i == 0:
+                    for n in orders[order]:
+                        tab.fill(f'input[name="{n}"]', full[n])
+                keys(tab, order, f"{country} chosen{' again' if i else ''}")
+                if i < len(flips) - 1:
+                    tap(tab, f".{name}-back")
+                    tab.wait_for_timeout(400)
+            if not flips:
+                tap(tab, f".{name}-skip")
+                tab.wait_for_timeout(400)
+                answer_part(tab, name, "dob")
+            tap(tab, f".{name}-next")
+            tab.wait_for_timeout(400)
+            walk_to(tab, name, "email")
+            got = hand_off(tab, name)
+            sent[flips] = {n: got.get(n) for n in ("dd", "dm", "dy")}
+        finally:
+            tab.close()
+    if len({repr(v) for v in sent.values()}) != 1 or sent.get(()) != {"dd": "14", "dm": "8", "dy": "1992"}:
+        faults.append(f"{where}: the date sent after the order changed was {sent!r} - one date, 14 8 1992, "
+                      f"whatever the order")
+    # The date asked before the location: the first place, then the answer.
+    tab = open_card(shell, page("USA;UK", 'data-hub-signup-dob-order="country" '
+                                'data-hub-signup-screens="iam seeking | dob | location | email"'),
+                    f"{name}-signup-dob-country-dob-first")
+    try:
+        walk_to(tab, name, "dob")
+        if state(tab, "mdy", "the date before the location, nothing answered"):
+            answer_part(tab, name, "dob")
+            tap(tab, f".{name}-next")
+            tab.wait_for_timeout(400)
+            tab.wait_for_selector(f'{pick} option[value="UK"]', state="attached", timeout=5000)
+            choose(tab, "UK")
+            tap(tab, f".{name}-back")
+            tab.wait_for_timeout(400)
+            if state(tab, "dmy", "the date before the location, UK then chosen"):
+                if tab.evaluate(values_js) != ["14", "8", "1992"]:
+                    faults.append(f"{where}: the date given before the location read "
+                                  f"{tab.evaluate(values_js)!r} once UK was chosen - 14, 8, 1992")
+                tab.evaluate("(v) => Object.entries(v).forEach(([n, x]) => { "
+                             "document.forms[0].elements[n].value = x; })", full)
+                keys(tab, "dmy", "the date before the location, UK then chosen")
+    finally:
+        tab.close()
+    # The wheels: columns and labels follow each answer, each turned to its
+    # own box's value when it shows again, and each still writing its own box.
+    tab = open_card(shell, page("UK;USA", 'data-hub-signup-dob-order="country" data-hub-signup-dob="wheel"'),
+                    f"{name}-signup-dob-country-wheels")
+    turn_js = (f"""(want) => Array.from(document.querySelectorAll('.{name}-wheel')).forEach((ul, k) => {{
+      const rows = Array.from(ul.querySelectorAll('[role=option]'));
+      const i = rows.findIndex(li => li.dataset.hubSignupValue === want[k]);
+      ul.scrollTop = i * rows[0].getBoundingClientRect().height;
+    }})""")
+    turned_js = (f"() => Array.from(document.querySelectorAll('.{name}-wheel')).map(ul => "
+                 "(ul.querySelector('[aria-selected=true]') || {dataset: {}}).dataset.hubSignupValue)")
+    date = {"dd": "14", "dm": "8", "dy": "1992"}
+    try:
+        to_location(tab)
+        for i, country in enumerate(("USA", "UK", "USA")):
+            order = "mdy" if country == "USA" else "dmy"
+            choose(tab, country)
+            tap(tab, f".{name}-skip")
+            tab.wait_for_timeout(500)
+            cols = tab.evaluate(wheels_js)
+            named = tab.evaluate(labels_js)
+            expect = [{"label": named.get(n, ""), "aria": named.get(n, ""), "rows": rows[n]} for n in orders[order]]
+            if cols != expect:
+                faults.append(f"{where}, wheels, {country} chosen: the wheels stand {cols!r} - {expect!r}")
+            if i == 0:
+                tab.evaluate(turn_js, [date[n] for n in orders[order]])
+                tab.wait_for_timeout(400)
+            else:
+                turned = tab.evaluate(turned_js)
+                if turned != [date[n] for n in orders[order]]:
+                    faults.append(f"{where}, wheels, {country} chosen again: the wheels show {turned!r} - "
+                                  f"{[date[n] for n in orders[order]]!r}, each turned to its own box")
+            got = tab.evaluate("() => ['dd', 'dm', 'dy'].map(n => document.forms[0].elements[n].value)")
+            if got != ["14", "8", "1992"]:
+                faults.append(f"{where}, wheels, {country} chosen: dd, dm, dy hold {got!r} - 14, 8, 1992")
+            tap(tab, f".{name}-back")
+            tab.wait_for_timeout(400)
+    finally:
+        tab.close()
     return faults
 
 
