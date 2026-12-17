@@ -61,6 +61,9 @@ page, and holds each behaviour to what its row says:
                dob and dob-wide give the wheel at one width and the boxes at
                the other, keeping a date across the switch, and dob-start
                opens the year wheel at an age with day and month blank;
+               dob-order puts the fields, Tab, the jump from box to box,
+               Backspace and the wheels in the order named, each field full
+               by what it holds, and reads one date the same in any order;
                screens (and screens-wide from 60rem) set the order and
                grouping, a question left out is neither asked nor sent,
                a grouping that breaks the rules is ignored whole, a
@@ -217,6 +220,7 @@ CONTROL_SUBSTITUTIONS = {
                         'const dobWay = () => (opt("dob") === "wheel" ? "wheel" : "boxes");'),
     "signup-screens": ('const plan = () => (ownScreens(optAt("screens")) ||', "const plan = () => (null ||"),
     "signup-dob-left": ("if (age() != null) {", "if (true) {"),
+    "signup-dob-order": ('+box.value > (n === "dm" ? 1 : 3)', "+box.value > (k ? 1 : 3)"),
     "signup-seeking-wait": ("const seekingSettled = () =>", "const seekingSettled = () => true ||"),
     "signup-moments": ("if (!talk || (moments.length && !moments.includes(moment))) return;",
                        "if (!talk) return;"),
@@ -2345,11 +2349,181 @@ def check_signup(shell, name, tokens):
                       f"day and month blank")
     # The lines after an answer and the batch-one settings are the card's;
     # the older block has neither.
-    return faults + check_signup_countries(shell, name, tokens) + check_signup_analytics(shell, name, tokens) + (
+    return faults + check_signup_dob_order(shell, name, tokens) + (
+        check_signup_countries(shell, name, tokens) + check_signup_analytics(shell, name, tokens)) + (
         check_signup_platform(shell, name, tokens) + check_signup_demo(shell, name, tokens)) + (
         check_signup_messages(shell, name, tokens) + check_signup_choices(shell, name, tokens)
         + check_signup_first_paint(shell, name, tokens)
         if name == "signup-card" else [])
+
+
+def check_signup_dob_order(shell, name, tokens):
+    """dob-order: the fields shown, tabbed through and jumped between in the
+    order the page names, each full by what it holds wherever it sits, the
+    wheels in the same order writing into the same named boxes, and the same
+    date read the same way whichever order it was typed in. Absent, dmy or a
+    value it does not know is day, month, year exactly as the markup has it."""
+    where = f"{name} signup dob-order"
+    faults = []
+    html = page_for(name, "signup", tokens, "hub.js", PHONE)
+    orders = {"": ["dd", "dm", "dy"], "dmy": ["dd", "dm", "dy"], "mdy": ["dm", "dd", "dy"],
+              "ymd": ["dy", "dm", "dd"], "MDY": ["dd", "dm", "dy"], "toString": ["dd", "dm", "dy"]}
+    # What a single digit does in each field: moves on, or waits for a second.
+    single = {"dd": (("4", True), ("2", False)), "dm": (("2", True), ("1", False)), "dy": (("199", False),)}
+    full = {"dd": "14", "dm": "08", "dy": "1992"}
+    names_js = f"() => Array.from(document.querySelectorAll('.{name}-dob input')).map(i => i.name)"
+    active_js = "() => document.activeElement && document.activeElement.name"
+    clear_js = "() => ['dd', 'dm', 'dy'].forEach(n => { document.forms[0].elements[n].value = ''; })"
+    seen = {}
+    for order, want in orders.items():
+        attrs = f'data-hub-signup-dob-order="{order}"' if order else ""
+        stem = f"{name}-signup-dob-order-{order.lower() or 'none'}"
+        tab = open_card(shell, with_settings(html, attrs), stem)
+        try:
+            walk_to(tab, name, "dob")
+            label = order or "absent"
+            shown = tab.evaluate(names_js)
+            if shown != want:
+                faults.append(f"{where}={label}: the fields stand {shown!r} - {want!r}")
+            marked = tab.evaluate("() => { const p = document.querySelector('[data-hub-signup-order]');"
+                                  " return p && p.getAttribute('data-hub-signup-order'); }")
+            if marked != (order if order in ("mdy", "ymd") else None):
+                faults.append(f"{where}={label}: the dob step is marked {marked!r} for its widths - "
+                              f"{order if order in ('mdy', 'ymd') else 'unmarked'}")
+            tab.focus(f'input[name="{want[0]}"]')
+            tabbed = [tab.evaluate(active_js)]
+            for _ in range(2):
+                tab.keyboard.press("Tab")
+                tabbed.append(tab.evaluate(active_js))
+            if tabbed != want:
+                faults.append(f"{where}={label}: Tab went {tabbed!r} - {want!r}")
+            for k, n in enumerate(want[:2]):
+                for digit, moves in single[n]:
+                    tab.evaluate(clear_js)
+                    tab.focus(f'input[name="{n}"]')
+                    tab.keyboard.type(digit)
+                    now = tab.evaluate(active_js)
+                    if now != (want[k + 1] if moves else n):
+                        faults.append(f"{where}={label}: {digit!r} in {n} left the focus on {now!r} - "
+                                      f"{'it is full and moves on' if moves else 'it waits for a second digit'}")
+            tab.evaluate(clear_js)
+            tab.focus(f'input[name="{want[0]}"]')
+            typed = []
+            for n in want:
+                tab.keyboard.type(full[n])
+                typed.append(tab.evaluate(active_js))
+            if typed != [want[1], want[2], want[2]]:
+                faults.append(f"{where}={label}: a full date typed through went {typed!r} - "
+                              f"{[want[1], want[2], want[2]]!r}, the last box staying")
+            tab.evaluate(clear_js)
+            tab.focus(f'input[name="{want[2]}"]')
+            back = []
+            for _ in range(2):
+                tab.keyboard.press("Backspace")
+                back.append(tab.evaluate(active_js))
+            if back != [want[1], want[0]]:
+                faults.append(f"{where}={label}: Backspace in the empty boxes went {back!r} - "
+                              f"{[want[1], want[0]]!r}")
+            answer_part(tab, name, "dob")
+            tab.wait_for_timeout(200)
+            reward = tab.locator(f".{name}-reward").inner_text().strip()
+            tap(tab, f".{name}-next")
+            tab.wait_for_timeout(400)
+            seen[label] = (reward, tab.evaluate(SIGNUP_PARTS_JS) != ["dob"],
+                           tab.evaluate("() => ['dd', 'dm', 'dy'].map(n => document.forms[0].elements[n].value)"))
+        finally:
+            tab.close()
+    if len(set(map(repr, seen.values()))) != 1 or not all(v[0] and v[1] for v in seen.values()):
+        faults.append(f"{where}: the same date read differently by order - {seen!r}; the age shown, "
+                      f"the step passed and the date sent are one whatever the order")
+    # Too young is too young in any order.
+    for order in ("", "ymd"):
+        attrs = f'data-hub-signup-dob-order="{order}"' if order else ""
+        tab = open_card(shell, with_settings(html, attrs), f"{name}-signup-dob-order-young-{order or 'none'}")
+        try:
+            walk_to(tab, name, "dob")
+            tab.evaluate("""() => [['dd', '1'], ['dm', '1'], ['dy', String(new Date().getFullYear() - 10)]]
+              .forEach(([n, v]) => { const b = document.forms[0].elements[n]; b.value = v;
+                b.dispatchEvent(new Event('input', { bubbles: true })); })""")
+            tap(tab, f".{name}-next")
+            tab.wait_for_timeout(300)
+            error = tab.locator(f'[data-hub-signup-part="dob"] .{name}-error').inner_text().strip()
+            if tab.evaluate(SIGNUP_PARTS_JS) != ["dob"] or not error:
+                faults.append(f"{where}={order or 'absent'}: a ten-year-old went on - the step stays and says why")
+            seen.setdefault("young", set()).add(error)
+        finally:
+            tab.close()
+    if len(seen.get("young", ())) != 1:
+        faults.append(f"{where}: too young said {seen.get('young')!r} by order - one reason in any order")
+    # A field that is not beside the others in the row cannot be moved, so the
+    # page keeps day, month, year throughout rather than a jump order its
+    # fields do not show.
+    day = re.compile(rf'<label class="{name}-field"><span>[^<]*</span><input name="dd"[^>]*></label>')
+    if len(day.findall(html)) == 1:
+        wrapped = day.sub(lambda m: f"<div>{m.group(0)}</div>", html, count=1)
+        tab = open_card(shell, with_settings(wrapped, 'data-hub-signup-dob-order="mdy"'),
+                        f"{name}-signup-dob-order-wrapped")
+        try:
+            walk_to(tab, name, "dob")
+            shown = tab.evaluate(names_js)
+            if shown != ["dd", "dm", "dy"]:
+                faults.append(f"{where}=mdy, a field wrapped: the fields stand {shown!r} - day, month, year")
+            if tab.evaluate(f"() => !!document.querySelector('[data-hub-signup-order]')"):
+                faults.append(f"{where}=mdy, a field wrapped: marked as reordered - its widths stay day, month, year")
+            tab.evaluate(clear_js)
+            tab.focus('input[name="dd"]')
+            tab.keyboard.type("4")
+            now = tab.evaluate(active_js)
+            if now != "dm":
+                faults.append(f"{where}=mdy, a field wrapped: 4 in dd left the focus on {now!r} - "
+                              f"markup it cannot reorder keeps day, month, year")
+        finally:
+            tab.close()
+    else:
+        faults.append(f"{where}: the day field is not where this check expects it")
+    # The wheels: columns and labels in the order named, each writing into its
+    # own named box, and the year opening at dob-start wherever it stands.
+    wheels_js = (f"() => Array.from(document.querySelectorAll('.{name}-wheel-col')).map(c => ({{ "
+                 f"label: c.querySelector('.{name}-wheel-label').textContent.trim(), "
+                 f"aria: c.querySelector('.{name}-wheel').getAttribute('aria-label'), "
+                 "rows: c.querySelectorAll('[role=option]').length }))")
+    labels_js = (f"() => Object.fromEntries(Array.from(document.querySelectorAll('.{name}-dob .{name}-field'))"
+                 ".map(f => [f.querySelector('input').name, f.querySelector(':scope > span').textContent.trim()]))")
+    rows = {"dd": 32, "dm": 13, "dy": 74}
+    turn_js = (f"""(want) => Array.from(document.querySelectorAll('.{name}-wheel')).forEach((ul, k) => {{
+      const rows = Array.from(ul.querySelectorAll('[role=option]'));
+      const i = rows.findIndex(li => li.dataset.hubSignupValue === want[k]);
+      ul.scrollTop = i * rows[0].getBoundingClientRect().height;
+    }})""")
+    date = {"dd": "14", "dm": "8", "dy": "1992"}
+    for order in ("", "mdy", "ymd"):
+        want = orders[order]
+        attrs = 'data-hub-signup-dob="wheel" data-hub-signup-dob-start="30"' + (
+            f' data-hub-signup-dob-order="{order}"' if order else "")
+        tab = open_card(shell, with_settings(html, attrs), f"{name}-signup-dob-order-wheel-{order or 'none'}")
+        try:
+            walk_to(tab, name, "dob")
+            tab.wait_for_timeout(300)
+            label = order or "absent"
+            cols = tab.evaluate(wheels_js)
+            named = tab.evaluate(labels_js)
+            expect = [{"label": named.get(n, ""), "aria": named.get(n, ""), "rows": rows[n]} for n in want]
+            if cols != expect:
+                faults.append(f"{where}={label}: the wheels stand {cols!r} - {expect!r}")
+            opened = tab.evaluate("() => ['dd', 'dm', 'dy'].map(n => document.forms[0].elements[n].value)")
+            year = str(__import__("datetime").date.today().year - 30)
+            if opened != ["", "", year]:
+                faults.append(f"{where}={label}: dob-start=30 opened the wheels on {opened!r} - the year "
+                              f"{year}, day and month blank")
+            tab.evaluate(turn_js, [date[n] for n in want])
+            tab.wait_for_timeout(400)
+            got = tab.evaluate("() => ['dd', 'dm', 'dy'].map(n => document.forms[0].elements[n].value)")
+            if got != ["14", "8", "1992"]:
+                faults.append(f"{where}={label}: the wheels turned to 14 August 1992 wrote {got!r} into "
+                              f"dd, dm, dy - each wheel writes its own box")
+        finally:
+            tab.close()
+    return faults
 
 
 # The platform's tagging, as a page whose tracking script runs carries it: each
