@@ -227,6 +227,9 @@ CONTROL_SUBSTITUTIONS = {
     "signup-dob-country-focus": ("const held = nodes.find((el) => el.contains(document.activeElement));",
                                  "const held = null;"),
     "signup-dob-country-wait": ("      if (dobBusy()) {", "      if (false) {"),
+    "signup-dob-country-hands": ("dobPointers.delete(e.pointerId);", "dobPointers.clear();"),
+    "signup-dob-country-leave": ("if (dobFollows) dobLetGo(true);", "void dobLetGo;"),
+    "signup-dob-country-drawn": ("if (dobFollows && (!wheelsPlaced || !ul.clientHeight)) {", "if (false) {"),
     "signup-seeking-wait": ("const seekingSettled = () =>", "const seekingSettled = () => true ||"),
     "signup-moments": ("if (!talk || (moments.length && !moments.includes(moment))) return;",
                        "if (!talk) return;"),
@@ -3119,6 +3122,191 @@ def check_signup_dob_country_hands(shell, name, html, orders):
                     break
         finally:
             tab.close()
+    return faults + check_signup_dob_country_away(shell, name, html, orders)
+
+
+def check_signup_dob_country_away(shell, name, html, orders):
+    """dob-order=country with more than one hand, a hand the browser never
+    lets go of, and a card a section around it hides. The order waits for the
+    last pointer and the last finger, never waits for good, follows before
+    the next step is drawn when the visitor moves on, and a wheel that is not
+    drawn writes nothing into the boxes."""
+    where = f"{name} signup dob-order=country"
+    faults = []
+    state_js = (f"() => [Array.from(document.querySelectorAll('.{name}-dob input')).map(i => i.name), "
+                f"Array.from(document.querySelectorAll('.{name}-wheel')).map(ul => ul.getAttribute('aria-label')), "
+                f"Object.fromEntries(Array.from(document.querySelectorAll('.{name}-dob .{name}-field'))"
+                ".map(f => [f.querySelector('input').name, f.querySelector(':scope > span').textContent.trim()]))]")
+    values_js = "() => ['dd', 'dm', 'dy'].map(n => document.forms[0].elements[n].value)"
+    turned_js = (f"""() => Array.from(document.querySelectorAll('.{name}-wheel')).map(ul => {{
+      const rows = Array.from(ul.querySelectorAll('[role=option]'));
+      const row = rows[Math.round(ul.scrollTop / rows[0].getBoundingClientRect().height)];
+      return [row && row.dataset.hubSignupValue,
+              (ul.querySelector('[aria-selected=true]') || {{dataset: {{}}}}).dataset.hubSignupValue]; }})""")
+    turn_js = (f"""([k, v]) => {{ const ul = document.querySelectorAll('.{name}-wheel')[k];
+      const rows = Array.from(ul.querySelectorAll('[role=option]'));
+      ul.scrollTop = rows.findIndex(li => li.dataset.hubSignupValue === v) * rows[0].getBoundingClientRect().height; }}""")
+    # A pointer or a touch event on the day wheel: [type, pointer id or the
+    # fingers still on the screen, pointer type].
+    hand_js = (f"""([type, id, kind]) => {{ const ul = document.querySelectorAll('.{name}-wheel')[0];
+      if (type.startsWith('pointer')) {{
+        ul.dispatchEvent(new PointerEvent(type, {{ bubbles: true, pointerId: id, pointerType: kind || 'touch' }}));
+        return;
+      }}
+      const touches = id.map(i => new Touch({{ identifier: i, target: ul }}));
+      ul.dispatchEvent(new TouchEvent(type, {{ bubbles: true, touches, changedTouches: touches }})); }}""")
+    hide_js = ("(off) => { document.querySelector('[data-hub-module~=\"signup\"]').parentElement"
+               ".style.display = off ? 'none' : ''; }")
+    date = {"dd": "14", "dm": "8", "dy": "1992"}
+    hold_js = ("(() => { const f = window.fetch.bind(window); let go; "
+               "const gate = new Promise((r) => { go = r; }); window.__placesGo = go; "
+               "window.fetch = (u, o) => (/\\/index\\.json$/.test(String(u)) ? gate.then(() => f(u, o)) : f(u, o)); })()")
+
+    def held(tab):
+        signup_stub(SIGNUP_MEMBERS)(tab)
+        tab.add_init_script(hold_js)
+
+    def page(attrs):
+        return with_settings(html, 'data-hub-signup-places="United Kingdom; USA" '
+                                   f'data-hub-signup-places-from="{SIGNUP_PLACES}" {attrs}')
+
+    def state(tab, order, what):
+        fields, labels, named = tab.evaluate(state_js)
+        want = orders[order]
+        if fields == want and labels == [named.get(n) for n in want]:
+            return True
+        faults.append(f"{where}, {what}: the fields stand {fields!r}, the wheels {labels!r} - {want!r}, {order}")
+        return False
+
+    def wheels_at(tab, order, what):
+        at = tab.evaluate(turned_js)
+        want = [[date[n], date[n]] for n in orders[order]]
+        if at != want or tab.evaluate(values_js) != ["14", "8", "1992"]:
+            faults.append(f"{where}, {what}: the wheels stand at {at!r} and the boxes hold "
+                          f"{tab.evaluate(values_js)!r} - {want!r}, and 14, 8, 1992")
+
+    first = ('data-hub-signup-dob-order="country" data-hub-signup-screens="iam seeking | dob | location | email" '
+             'data-hub-signup-dob="wheel"')
+
+    def open_dob(stem, turn=False):
+        tab = open_card(shell, page(first), f"{name}-signup-dob-country-{stem}", stub=held)
+        walk_to(tab, name, "dob")
+        tab.wait_for_timeout(300)
+        if turn:
+            for k, n in enumerate(orders["dmy"]):
+                tab.evaluate(turn_js, [k, date[n]])
+            tab.wait_for_timeout(400)
+        return tab
+
+    # Hands on the date while the places arrive: [(events, the order after them)].
+    hands = (
+        ("two pointers, one lifted then the other",
+         [(["pointerdown", 1], None), (["pointerdown", 2], None), ("go", "dmy"),
+          (["pointerup", 1], "dmy"), (["pointerup", 2], "mdy")]),
+        ("two fingers the browser takes for a swipe, one lifted then the other",
+         [(["pointerdown", 1], None), (["touchstart", [1]], None), (["pointerdown", 2], None),
+          (["touchstart", [1, 2]], None), (["pointercancel", 1], None), (["pointercancel", 2], None),
+          ("go", "dmy"), (["touchend", [2]], "dmy"), (["touchend", []], "mdy")]),
+        ("a finger cancelled as a pointer with no touch events after it",
+         [(["pointerdown", 3], None), ("go", "dmy"), (["pointercancel", 3], "mdy")]),
+        ("a pointer held as the window loses the visitor",
+         [(["pointerdown", 4, "mouse"], None), ("go", "dmy"), ("blur", "mdy")]),
+    )
+    for k, (what, steps) in enumerate(hands):
+        what = f"places arriving with {what}"
+        tab = open_dob(f"hands-{k}")
+        try:
+            if not state(tab, "dmy", f"{what}, before they arrive"):
+                continue
+            for step, order in steps:
+                if step == "go":
+                    tab.evaluate("() => window.__placesGo()")
+                elif step == "blur":
+                    tab.evaluate("() => window.dispatchEvent(new Event('blur'))")
+                else:
+                    tab.evaluate(hand_js, step + [None] * (3 - len(step)))
+                if order:
+                    tab.wait_for_timeout(600)
+                    if not state(tab, order, f"{what}, after {step if isinstance(step, str) else step[0]}"
+                                              f"{'' if isinstance(step, str) else ' ' + str(step[1])}"):
+                        break
+        finally:
+            tab.close()
+
+    # A pointer the browser never lets go of, and the visitor moving on: the
+    # order follows as the step changes, before the next one is drawn, and
+    # what the date holds is kept.
+    what = "a pointer never let go, places arriving, then Next"
+    tab = open_dob("leave", turn=True)
+    try:
+        tab.evaluate(hand_js, ["pointerdown", 5, "mouse"])
+        tab.evaluate("() => window.__placesGo()")
+        tab.wait_for_timeout(600)
+        if state(tab, "dmy", f"{what}, before Next"):
+            got = tab.evaluate(f"""() => {{ document.querySelector('.{name}-next').click();
+              return [Array.from(document.querySelectorAll('.{name}-dob input')).map(i => i.name),
+                      document.querySelector('[data-hub-module~="signup"]').getAttribute('data-hub-signup-at')]; }}""")
+            if got != [orders["mdy"], "location"]:
+                faults.append(f"{where}, {what}: as the step changed the fields stood {got[0]!r} on {got[1]!r} - "
+                              f"{orders['mdy']!r} on location, the order followed before the next step is drawn")
+            tab.wait_for_timeout(600)
+            if tab.evaluate(values_js) != ["14", "8", "1992"]:
+                faults.append(f"{where}, {what}: the boxes hold {tab.evaluate(values_js)!r} - 14, 8, 1992")
+            tap(tab, f".{name}-back")
+            tab.wait_for_timeout(600)
+            if state(tab, "mdy", f"{what}, then Back"):
+                wheels_at(tab, "mdy", f"{what}, then Back")
+    finally:
+        tab.close()
+
+    # The card hidden by a section around it: a wheel turned just before it
+    # hides, and the places arriving while it is hidden, write nothing into
+    # the boxes; shown again, each wheel stands at its box.
+    what = "the card hidden by a section around it"
+    tab = open_dob("hidden", turn=True)
+    try:
+        # The turn and the hiding in one go, before the wheel is read.
+        tab.evaluate(f"() => {{ ({turn_js})([0, '15']); ({hide_js})(true); }}")
+        tab.wait_for_timeout(400)
+        if tab.evaluate(values_js) != ["14", "8", "1992"]:
+            faults.append(f"{where}, {what} as the day wheel turns: the boxes hold "
+                          f"{tab.evaluate(values_js)!r} - 14, 8, 1992, a wheel not drawn writes nothing")
+        tab.evaluate(hide_js, False)
+        tab.wait_for_timeout(500)
+        if state(tab, "dmy", f"{what} as the day wheel turns, shown again"):
+            wheels_at(tab, "dmy", f"{what} as the day wheel turns, shown again")
+        tab.evaluate(hide_js, True)
+        tab.evaluate("() => window.__placesGo()")
+        tab.wait_for_timeout(600)
+        what = f"{what} as the places arrive"
+        if tab.evaluate(values_js) != ["14", "8", "1992"]:
+            faults.append(f"{where}, {what}: the boxes hold {tab.evaluate(values_js)!r} - 14, 8, 1992, "
+                          f"a wheel not drawn writes nothing")
+        tab.evaluate(hide_js, False)
+        tab.wait_for_timeout(500)
+        if state(tab, "mdy", f"{what}, shown again"):
+            wheels_at(tab, "mdy", f"{what}, shown again")
+    finally:
+        tab.close()
+
+    # Hidden from the start, the date on the first step: shown, the year opens
+    # where dob-start asks, as it does on a card in sight.
+    what = "the card hidden by a section around it from the start, dob-start=30"
+    year = str(__import__("datetime").date.today().year - 30)
+    hidden = page('data-hub-signup-dob-order="country" data-hub-signup-dob="wheel" data-hub-signup-dob-start="30" '
+                  'data-hub-signup-screens="dob | iam seeking | location | email"').replace(
+        "</head>", '<style id="behaviour-check-hide">*:has(> [data-hub-module~="signup"]) '
+                   "{ display: none !important; }</style></head>", 1)
+    tab = open_card(shell, hidden, f"{name}-signup-dob-country-hidden-first", stub=held)
+    try:
+        tab.evaluate("() => document.getElementById('behaviour-check-hide').remove()")
+        tab.wait_for_timeout(500)
+        at = tab.evaluate(turned_js)[orders["dmy"].index("dy")]
+        if at != [year, year] or tab.evaluate(values_js) != ["", "", year]:
+            faults.append(f"{where}, {what}, shown: the year wheel stands at {at!r} and the boxes hold "
+                          f"{tab.evaluate(values_js)!r} - [{year!r}, {year!r}], and the year {year} alone")
+    finally:
+        tab.close()
     return faults
 
 
