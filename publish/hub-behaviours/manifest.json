@@ -1,6 +1,6 @@
 {
   "current": {
-    "v1": "1.23.0"
+    "v1": "1.24.0"
   },
   "floating": {
     "v1": "/hub-behaviours/v1/hub.min.js"
@@ -131,6 +131,12 @@
       "integrity": "sha384-Q756ACEe9fWFHwztLdwpNOTiKWO5T2a+t22eRXGzCUVtBsGvkm0jzPj6/qEO0/ap",
       "path": "/hub-behaviours/1.23.0/hub.min.js",
       "published": "2026-12-17"
+    },
+    "1.24.0": {
+      "bytes": 69070,
+      "integrity": "sha384-Dhgph45kOeFMskJePxAp9KsCJ2qsuOeqqXJ8NBTgGBqOcSH2JDhOvNUhb3RHqxa+",
+      "path": "/hub-behaviours/1.24.0/hub.min.js",
+      "published": "2026-12-18"
     },
     "1.5.0": {
       "bytes": 19011,

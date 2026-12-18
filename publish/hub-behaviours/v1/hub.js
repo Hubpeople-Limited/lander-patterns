@@ -1,4 +1,4 @@
-/* hub-behaviours v1.23 — the controlled behaviour library.
+/* hub-behaviours v1.24 — the controlled behaviour library.
  *
  * Markup opts in with data-hub-module="<name>" attributes, which are inert
  * until something puts this module on the page — so a page written today
@@ -1447,6 +1447,9 @@ const SIGNUP_SCREENS = {
 // Every step the card can ask, in today's order; a page's own grouping
 // (data-hub-signup-screens) names them.
 const SIGNUP_STEPS = ["iam", "seeking", "location", "dob", "intent", "enjoy", "email"];
+// Each country's date-of-birth order where dob-order="country" is given no
+// list of its own (data-hub-signup-dob-order-countries).
+const SIGNUP_DOB_ORDERS = "USA=mdy; *=dmy";
 const SIGNUP_MAX = 6;
 const SIGNUP_SHOWN = 8;
 // Who is ticked for "looking for" from the "I am" answer, when a page asks.
@@ -1742,17 +1745,91 @@ register("signup", {
       : dobAsked === "ymd" && dobMovable() ? ["dy", "dm", "dd"] : null;
     const dobNames = dobOrder || ["dd", "dm", "dy"];
     const boxes = dobNames.map((n) => form.elements[n]);
+    /* dob-order="country": the order follows the visitor's country, as
+       dob-order-countries names it ("USA=mdy; Japan=ymd; *=dmy", "*" every
+       country not named; an entry that is not a name, "=" and dmy, mdy or ymd
+       is passed over, and a list with none left is the default). Until a
+       country is given, or where none is asked, the first place the page
+       lists stands for it: once the places arrive, the first the platform
+       holds, the one the location step offers first. This is the only value
+       that moves the fields after setup: absent, dmy, mdy, ymd and any other
+       value are fixed above, once, and dobFollow returns at once for every
+       one of them. */
+    const dobFollows = dobAsked === "country" && dobMovable();
+    const dobFields = { dmy: ["dd", "dm", "dy"], mdy: ["dm", "dd", "dy"], ymd: ["dy", "dm", "dd"] };
+    const dobReadOrders = (list) => {
+      const out = Object.create(null);
+      list.split(";").forEach((entry) => {
+        const m = /^\s*([^=]+?)\s*=\s*(dmy|mdy|ymd)\s*$/.exec(entry);
+        if (m && !(m[1].toLowerCase() in out)) out[m[1].toLowerCase()] = m[2];
+      });
+      return out;
+    };
+    const dobCountries = dobFollows ? dobReadOrders(opt("dob-order-countries") || "") : {};
+    const dobByCountry = Object.keys(dobCountries).length ? dobCountries : dobReadOrders(SIGNUP_DOB_ORDERS);
+    let dobFirstPlace = (countryList ? countryList[0] : scope[0]) || "";
+    const dobOrderOf = (c) => dobByCountry[c.trim().toLowerCase()] || dobByCountry["*"] || "dmy";
     // The wheel, when asked for: it writes into the authored boxes, so every
     // answer is read the same way whichever the visitor used.
     let wheels = null;
+    // Each wheel's column and list by the field it writes into.
+    const wheelCol = {};
+    const wheelName = new Map();
     // Each wheel's list, rows and reader, filled in once they listen.
     const wheelCols = [];
     let wheelsPlaced = false;
+    // Set when a country's order moved the wheels while they were out of
+    // sight after they had been placed: placing them again turns each to its
+    // box alone, and an empty year stays blank rather than opening at
+    // dob-start a second time.
+    let wheelsMoved = false;
+    let wheelsEver = false;
+    /* A finger or a pointer held down on the date, or a wheel still turning,
+       is a visitor mid-answer: a country's order waits until both are done,
+       then follows the country given by then. Each pointer is held by its
+       id, and the fingers by how many touch the screen, so the order waits
+       for the last one to lift. */
+    const dobPointers = new Set();
+    let dobTouches = 0;
+    let dobLater = false;
+    const dobHeld = () => dobPointers.size > 0 || dobTouches > 0;
+    const dobBusy = () => dobHeld() || wheelCols.some((c) => c.turning);
+    function dobSettled() {
+      if (!dobLater || dobBusy()) return;
+      dobLater = false;
+      dobFollow();
+    }
+    /* Nothing held any more: every pointer and finger let go. With `now`, as
+       the step changes, a wheel still turning is read where it stands and the
+       order follows at once, before the next step is drawn; otherwise it
+       follows once a swipe let go has stopped turning. */
+    function dobLetGo(now) {
+      const was = dobHeld();
+      dobPointers.clear();
+      dobTouches = 0;
+      if (now) {
+        wheelCols.forEach((c) => c.flush());
+        dobSettled();
+      } else if (was) setTimeout(dobSettled, 90);
+    }
+    // Whether the wheels are drawn: not where the step is out of sight, or a
+    // section around the card hides it.
+    const wheelsDrawn = () => Boolean(wheels && wheels.clientHeight);
+    // A wheel turned to `top` by the card rather than by the visitor's hand.
+    // Following the country, the scroll this makes is marked as the card's
+    // own and is not read as a turn: only a visitor's turn writes a box.
+    function wheelTo(c, top) {
+      c.ul.scrollTo({ top, behavior: "instant" });
+      if (dobFollows) c.own = c.ul.scrollTop;
+    }
     // The wheels take their place once, the first time they show at a width
     // where they are the date of birth.
     function wheelsShown() {
       if (!wheelCols.length || wheelsPlaced || dobWay() !== "wheel" ||
           !parts.dob.hasAttribute("data-hub-signup-on")) return;
+      // Following the country, a wheel is turned only once it is drawn: one
+      // not drawn reads as its first row and cannot be turned.
+      if (dobFollows && !wheelsDrawn()) return;
       wheelsPlaced = true;
       placeWheels();
     }
@@ -1760,13 +1837,23 @@ register("signup", {
        other width - or, where it is empty, to where the page asks the year to
        open. A typed value no wheel holds is left as typed. */
     function placeWheels() {
-      wheelCols.forEach(({ ul, rows, step, pick }, k) => {
-        const have = boxes[k] ? boxes[k].value.trim() : "";
-        const want = have || (dobNames[k] === "dy" && dobStart() ? String(new Date().getFullYear() - dobStart()) : "");
+      const opening = !wheelsMoved;
+      wheelsMoved = false;
+      wheelsEver = true;
+      wheelCols.forEach((c) => {
+        const { ul, rows, step, pick, n } = c;
+        // Each wheel by its field's name, wherever the order has put it.
+        const box = boxes[dobNames.indexOf(n)];
+        const have = box ? box.value.trim() : "";
+        const want = have || (n === "dy" && opening && dobStart()
+          ? String(new Date().getFullYear() - dobStart()) : "");
         const i = rows.findIndex((li) => (want === "" ? li.dataset.hubSignupValue === ""
           : li.dataset.hubSignupValue !== "" && +li.dataset.hubSignupValue === +want));
-        if (i < 0 || Math.round(ul.scrollTop / step()) === i) return;
-        ul.scrollTo({ top: i * step(), behavior: "instant" });
+        if (i < 0) return;
+        // Following the country, a wheel already at its row is read as well,
+        // which marks that row as the one chosen.
+        if (Math.round(ul.scrollTop / step()) !== i) wheelTo(c, i * step());
+        else if (!dobFollows) return;
         pick();
       });
     }
@@ -1777,7 +1864,7 @@ register("signup", {
       const spans = Array.from(parts.dob.querySelectorAll(`.${P}-field > span`))
         .map((s) => s.textContent.trim());
       const labelOf = (k) => {
-        if (!dobOrder) return spans[k];
+        if (!dobOrder && !dobFollows) return spans[k];
         const s = boxes[k] && boxes[k].closest(`.${P}-field`);
         const span = s && s.querySelector(":scope > span");
         return span ? span.textContent.trim() : "";
@@ -1790,9 +1877,12 @@ register("signup", {
         dm: Array.from({ length: 12 }, (_, i) => [i + 1, new Date(2000, i, 1).toLocaleString(lang, { month: "short" })]),
         dy: Array.from({ length: 73 }, (_, i) => [year - 18 - i, year - 18 - i]),
       };
-      dobNames.map((n) => columns[n]).forEach((items, k) => {
+      dobNames.forEach((n, k) => {
+        const items = columns[n];
         const col = make("div", `${P}-wheel-col`);
         const ul = make("ul", `${P}-wheel`);
+        wheelCol[n] = col;
+        wheelName.set(ul, n);
         ul.setAttribute("role", "listbox");
         ul.setAttribute("aria-label", labels[k] || "");
         ul.tabIndex = 0;
@@ -1895,6 +1985,8 @@ register("signup", {
     }
 
     function show(to, dir) {
+      // A date of birth following the country is let go as the step changes.
+      if (dobFollows) dobLetGo(true);
       const before = form.offsetHeight;
       at = Math.max(0, Math.min(to, screens.length - 1));
       const on = screens[at];
@@ -2438,6 +2530,7 @@ register("signup", {
       parts.dob.querySelector(`.${P}-dob`).after(wheels);
       parts.dob.toggleAttribute("data-hub-signup-wheel", dobWay() === "wheel");
     }
+    dobFollow();
     Object.keys(parts).forEach((k) => parts[k].append(errors[k]));
     const actions = form.querySelector(`.${P}-actions`) || form;
     actions.prepend(next, skip);
@@ -2505,48 +2598,189 @@ register("signup", {
     });
     // Full by what the field holds, wherever it sits: a year at four digits,
     // a month at two or above 1, a day at two or above 3. The last box stays.
-    boxes.forEach((box, k) => {
+    // Where a box sits is read at each key, so an order that follows the
+    // country is followed; any other order never changes after setup.
+    boxes.forEach((box, slot) => {
       if (!box) return;
-      const n = dobNames[k];
+      const n = dobNames[slot];
       box.addEventListener("input", () => {
+        const k = boxes.indexOf(box);
         box.value = box.value.replace(/\D/g, "");
         const full = n === "dy" ? box.value.length === 4 : box.value.length === 2 || +box.value > (n === "dm" ? 1 : 3);
         if (full && k < 2 && boxes[k + 1]) boxes[k + 1].focus();
       });
       box.addEventListener("keydown", (e) => {
+        const k = boxes.indexOf(box);
         if (e.key === "Backspace" && !box.value && k) boxes[k - 1].focus();
       });
     });
     if (wheels) {
-      wheels.querySelectorAll(`.${P}-wheel`).forEach((ul, k) => {
+      wheels.querySelectorAll(`.${P}-wheel`).forEach((ul) => {
+        const field = wheelName.get(ul);
         const rows = Array.from(ul.querySelectorAll('[role="option"]'));
         const step = () => rows[0].getBoundingClientRect().height || 44;
         const pick = () => {
+          // Following the country, a wheel not placed, or not drawn, writes
+          // nothing: what it reads is not what the visitor sees. One that has
+          // gone out of sight is turned to its box when it is drawn again.
+          if (dobFollows && (!wheelsPlaced || !ul.clientHeight)) {
+            if (wheelsPlaced) {
+              wheelsMoved = wheelsEver;
+              wheelsPlaced = false;
+            }
+            return;
+          }
           const i = Math.round(ul.scrollTop / step());
           rows.forEach((li, n) => li.setAttribute("aria-selected", String(n === i)));
-          boxes[k].value = (rows[i] && rows[i].dataset.hubSignupValue) || "";
+          boxes[dobNames.indexOf(field)].value = (rows[i] && rows[i].dataset.hubSignupValue) || "";
           reward();
           ready();
           dobChanged();
         };
         let wait;
-        ul.addEventListener("scroll", () => { clearTimeout(wait); wait = setTimeout(pick, 90); });
+        // Read now a turn not yet read.
+        const flush = () => {
+          if (!entry.turning) return;
+          clearTimeout(wait);
+          entry.turning = false;
+          pick();
+        };
+        const entry = { ul, rows, step, pick, flush, n: field, turning: false, own: null };
+        // The wheel is read 90ms after it stops. Until then it counts as
+        // turning, and a country's order waits for it.
+        const turned = () => {
+          clearTimeout(wait);
+          entry.turning = true;
+          wait = setTimeout(() => { entry.turning = false; pick(); dobSettled(); }, 90);
+        };
+        // Following the country, the scroll the card makes itself, landing
+        // where it was sent, is passed over.
+        ul.addEventListener("scroll", !dobFollows ? turned : () => {
+          const own = entry.own;
+          entry.own = null;
+          if (own !== null && Math.abs(ul.scrollTop - own) < 1) return;
+          turned();
+        });
+        // A key or a tap starts a turn before the first scroll arrives.
+        const turning = () => { if (dobFollows) turned(); };
         ul.addEventListener("keydown", (e) => {
           if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
           e.preventDefault();
+          turning();
           ul.scrollBy({ top: e.key === "ArrowDown" ? step() : -step() });
         });
-        rows.forEach((li, n) => li.addEventListener("click", () => ul.scrollTo({ top: n * step() })));
-        wheelCols.push({ ul, rows, step, pick });
+        rows.forEach((li, n) => li.addEventListener("click", () => { turning(); ul.scrollTo({ top: n * step() }); }));
+        wheelCols.push(entry);
         // Read only where the wheel is what shows: where the boxes show, they
         // keep what they hold.
         if (dobWay() === "wheel") pick();
       });
       wheelsShown();
     }
+    /* Where the date is held down, and when it is let go. A pointer is let
+       go by its own pointerup or pointercancel. A finger the browser takes
+       for a swipe is cancelled as a pointer while it is still down, so where
+       touch events come the fingers are held until the last one lifts. The
+       window losing the visitor lets everything go, as does the step
+       changing (in show). */
+    if (dobFollows) {
+      // A swipe can carry on turning after the finger lifts: the wheel's
+      // scroll keeps it turning, and the order follows once it stops.
+      const lifted = (was) => { if (was && !dobHeld()) setTimeout(dobSettled, 90); };
+      [dobRow(), wheels].forEach((area) => {
+        if (!area) return;
+        area.addEventListener("pointerdown", (e) => { dobPointers.add(e.pointerId); });
+        area.addEventListener("touchstart", (e) => {
+          dobTouches = e.touches ? e.touches.length : dobTouches + 1;
+        }, { passive: true });
+      });
+      const pointerOff = (e) => {
+        const was = dobHeld();
+        dobPointers.delete(e.pointerId);
+        lifted(was);
+      };
+      const touchOff = (e) => {
+        const was = dobHeld();
+        dobTouches = e.touches ? e.touches.length : 0;
+        if (!dobTouches) dobPointers.clear();
+        lifted(was);
+      };
+      ["pointerup", "pointercancel"].forEach((type) => {
+        document.addEventListener(type, pointerOff, { capture: true, passive: true });
+      });
+      ["touchend", "touchcancel"].forEach((type) => {
+        document.addEventListener(type, touchOff, { capture: true, passive: true });
+      });
+      window.addEventListener("blur", () => dobLetGo(false));
+      document.addEventListener("visibilitychange", () => { if (document.hidden) dobLetGo(false); });
+      // A wheel that could not be turned while a section around the card hid
+      // it is turned as soon as it is drawn.
+      if (wheels && window.ResizeObserver) new ResizeObserver(() => wheelsShown()).observe(wheels);
+      // The wheels not yet placed when the visitor reaches for one are placed
+      // then, before the turn moves it, so the turn is written into its box.
+      // Where the browser has no ResizeObserver, this is what places them.
+      if (wheels) {
+        ["pointerdown", "touchstart", "wheel", "keydown", "focusin"].forEach((type) => {
+          wheels.addEventListener(type, () => wheelsShown(), { capture: true, passive: true });
+        });
+      }
+    }
+    /* With dob-order="country", the fields, the jump from box to box, the
+       wheels and the step's mark take the order of the country given, or of
+       the page's first place until one is; what each box holds stays in it.
+       Run at setup and whenever the country changes. */
+    function dobFollow() {
+      if (!dobFollows) return;
+      if (dobBusy()) {
+        dobLater = true;
+        return;
+      }
+      const order = dobOrderOf(where.country || dobFirstPlace);
+      const want = dobFields[order];
+      if (want.join() === dobNames.join()) return;
+      dobNames.splice(0, 3, ...want);
+      boxes.splice(0, 3, ...want.map((n) => form.elements[n]));
+      // Each set in the order given. The one holding the focus stays where it
+      // is and the others are set around it, so a box being typed in or a
+      // wheel being turned keeps the focus, the caret and the keyboard.
+      const setInOrder = (parent, nodes) => {
+        const held = nodes.find((el) => el.contains(document.activeElement));
+        if (!held) {
+          parent.append(...nodes);
+          return;
+        }
+        const i = nodes.indexOf(held);
+        held.before(...nodes.slice(0, i));
+        held.after(...nodes.slice(i + 1));
+      };
+      const row = dobRow();
+      setInOrder(row, boxes.map((box) => box && box.closest(`.${P}-field`))
+        .filter((field) => row && field && field.parentElement === row));
+      if (order === "dmy") parts.dob.removeAttribute("data-hub-signup-order");
+      else parts.dob.setAttribute("data-hub-signup-order", order);
+      if (wheels) {
+        // A wheel on show keeps the row it stands at across the move, so no
+        // wheel and no box changes. One out of sight cannot be read, and is
+        // turned to its box the next time it shows.
+        const seen = wheelsPlaced && wheelsDrawn();
+        const kept = wheelCols.map((c) => c.ul.scrollTop);
+        setInOrder(wheels, want.map((n) => wheelCol[n]).filter(Boolean));
+        if (seen) {
+          wheelCols.forEach((c, k) => {
+            if (c.ul.scrollTop !== kept[k]) wheelTo(c, kept[k]);
+          });
+        } else {
+          wheelsMoved = wheelsEver;
+          wheelsPlaced = false;
+          wheelsShown();
+        }
+      }
+    }
     /* ---- the places: loaded once, asked as far as the scope leaves open ---- */
     // Without its places the step cannot be answered: it goes, and the join
     // flow asks for the location itself.
+    // A date of birth following the country keeps the order it shows: the
+    // visitor has seen it, and nothing it holds depends on the places.
     const dropPlaces = () => {
       if (!parts.location) return;
       const was = screens[at] && screens[at][0];
@@ -2715,6 +2949,7 @@ register("signup", {
     };
     const showCountry = (name) => {
       where.country = name;
+      dobFollow();
       country = null;
       showRegion(fixedWhere.region ? where.region : "");
       if (loc.region) {
@@ -2837,12 +3072,16 @@ register("signup", {
             Object.keys(index.countries).forEach((n) => { known[n.toLowerCase()] = n; });
             const named = [...new Set(countryList.map((n) => known[n.toLowerCase()]).filter(Boolean))];
             if (!named.length) throw new Error("none of the listed countries");
+            // The first of them, the one the step offers first, stands for the
+            // visitor's country until one is chosen.
+            dobFirstPlace = named[0];
             if (named.length === 1) {
               loc.country.closest("label").hidden = true;
               loc.country.replaceChildren(new Option(countryName(named[0]), named[0]));
               return showCountry(named[0]);
             }
             fill(loc.country, named, countryName, (x, y) => named.indexOf(x) - named.indexOf(y));
+            dobFollow();
           } else {
             // The countries asked region by region first, then the rest, each A to Z.
             const two = (n) => (countryLevels[n] === 2 ? 1 : 0);
@@ -2938,5 +3177,5 @@ if (document.readyState === "loading") {
   initAll();
 }
 
-window.HubBehaviours = { version: "1.23.0", initAll, register };
+window.HubBehaviours = { version: "1.24.0", initAll, register };
 export { initAll, register };
